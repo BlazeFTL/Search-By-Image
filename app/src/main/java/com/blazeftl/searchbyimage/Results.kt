@@ -23,6 +23,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -38,12 +43,16 @@ enum class Engine(val label: String, val home: String, val icon: ImageVector) {
     val chat get() = this == DuckAI || this == Brave
 }
 
+// Same requests uBlock Origin blocks in a browser (seen in its logger); they stall Lenso.
+// lenso.ai/xxxx/ is a randomly named first-party tracker script.
+private val BLOCKED = Regex("""//(www\.)?(googletagmanager\.com|google-analytics\.com|bzrcdn\.openai\.com)/|/particles(\.min)?\.js|^https://lenso\.ai/[a-z0-9]{4}/$""")
+
 private const val PROMPT = "Describe this image and suggest its source."
 
 private fun safeCookies(adult: Boolean) = CookieManager.getInstance().run {
     setCookie("https://www.google.com", "PREF=f2=${if (adult) "8000000" else "0"}; domain=.google.com")
     setCookie("https://yandex.com", "yp=2147483647.sp.family%3A${if (adult) 0 else 2}; domain=.yandex.com")
-    setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=${if (adult) "OFF" else "STRICT"}; domain=.bing.com")
+    setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=${if (adult) "OFF" else "DEMOTE"}; domain=.bing.com")
 }
 
 /*
@@ -62,9 +71,9 @@ const r=await fetch('https://tineye.com/api/v1/result_json/?sort=score&order=des
 if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();
 location.replace('https://tineye.com/search/'+j.query_hash+'?sort=score&order=desc')"""
         // Bing needs both fields; without cbir=sbi it shows a page with no visual results.
-        else -> "const f=form('https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP');add(f,'cbir','sbi');add(f,'imageBin',d);f.submit()"
+        else -> "const f=form('https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIESR');add(f,'cbir','sbi');add(f,'imageBin',d);f.submit()"
     }
-    return """<meta name="viewport" content="width=device-width"><body>Uploading…<script>
+    return """<meta name="viewport" content="width=device-width"><body><script>
 (async()=>{const d='$data',file=new File([Uint8Array.from(atob(d),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'});
 const form=a=>{const f=document.createElement('form');f.method='post';f.enctype='multipart/form-data';f.action=a;document.body.appendChild(f);return f};
 const add=(f,n,v)=>{const i=document.createElement('input');i.type='hidden';i.name=n;if(v)i.value=v;f.appendChild(i);return i};
@@ -75,12 +84,12 @@ $run
 /** AI chats: attach the image, type the prompt, press send. */
 private fun chatScript(e: Engine, data: String): String {
     val send = if (e == Engine.Brave) "button[aria-label=\"Ask\"]" else "button[type=submit]"
-    return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;let n=0,a=0;const t=setInterval(()=>{if(++n>120)return clearInterval(t);
-const i=document.querySelector('input[type=file]'),m=document.querySelector('textarea');if(!i||!m)return;
-if(!a){const x=new DataTransfer();x.items.add(new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n;return}
+    return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;let n=0,a=0,ok=0;const t=setInterval(()=>{if(++n>120)return clearInterval(t);
+const i=document.querySelector('input[type=file]'),m=document.querySelector('textarea'),s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
+if(!ok){if(a&&s&&n-a>3)ok=1;else if(i&&(!a||n-a>10)){const x=new DataTransfer();x.items.add(new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n}return}
+if(!m)return;
 if(m.value!=='$PROMPT'){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(m,'$PROMPT');m.dispatchEvent(new Event('input',{bubbles:true}));return}
-const s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
-if(s&&n-a>4){s.click();sessionStorage.sbi=1;clearInterval(t)}else if(n-a>12)a=0},500)})()"""
+if(s){s.click();sessionStorage.sbi=1;clearInterval(t)}},500)})()"""
 }
 
 private fun injectFile(data: String) = """(()=>{let n=0;const t=setInterval(()=>{const i=document.querySelector('input[type=file]');
@@ -95,20 +104,45 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         settings.domStorageEnabled = true
         settings.userAgentString = settings.userAgentString.replace("; wv", "").replace("Version/4.0 ", "")
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        // Brave's mobile /ask page has no image composer.
+        if (e == Engine.Brave) {
+            settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+        }
         var done = false
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
                 r.url.scheme != "http" && r.url.scheme != "https"
 
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? =
+                if (!r.isForMainFrame && BLOCKED.containsMatchIn(r.url.toString()))
+                    WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                else null
+
             override fun onPageFinished(v: WebView, url: String) {
                 if (e.chat) { v.evaluateJavascript(chatScript(e, data), null); return }
                 if (done) return
+                // fb=1: Bing could not caption the image, so open its visual matches for the same upload.
+                val u = Uri.parse(url)
+                val bcid = if (e == Engine.Bing && u.isHierarchical && u.getQueryParameter("fb") == "1") u.getQueryParameter("bcid") else null
+                if (bcid != null) {
+                    v.evaluateJavascript("location.replace('https://www.bing.com/images/search?view=detailV2&iss=SBIUPLOADGET&FORM=SBIWPA&insightsToken=bcid_${Uri.encode(bcid)}')", null)
+                    return
+                }
                 if (e == Engine.Lenso) { done = true; v.evaluateJavascript(injectFile(data), null) }
                 else if (url.startsWith("http") && url != e.home) { done = true; v.clearHistory() }
             }
         }
         webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(v: WebView, p: Int) = progress(p)
+            override fun onProgressChanged(v: WebView, p: Int) {
+                val u = v.url
+                // Keep the top bar up while the upload page is still sending.
+                val sending = !e.chat && e != Engine.Lenso && (u == null || u == e.home || !u.startsWith("http"))
+                progress(if (sending) p.coerceAtMost(30) else p)
+            }
             override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                 cb.onReceiveValue(arrayOf(file)); return true
             }
@@ -129,6 +163,15 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
         val bytes = ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
         File(context.cacheDir, "search.jpg").writeBytes(bytes)
         Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+    val loaded = remember { mutableStateListOf(first) }
+    // Preload the 2nd and 3rd tabs, each 5 s after the one before it has loaded.
+    LaunchedEffect(Unit) {
+        for (i in 1..2) {
+            withTimeoutOrNull(20_000) { snapshotFlow { progress[tabs[i - 1]] }.first { it == 100 } }
+            delay(5_000)
+            if (tabs[i] !in loaded) loaded.add(tabs[i])
+        }
     }
     DisposableEffect(Unit) { onDispose { webs.values.forEach { it.destroy() } } }
     BackHandler { webs[tab]?.takeIf { it.canGoBack() }?.goBack() ?: back() }
@@ -159,24 +202,26 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
                 selectedTabIndex = tabs.indexOf(tab), modifier = Modifier.navigationBarsPadding(), edgePadding = 8.dp
             ) {
                 tabs.forEach { e ->
-                    Tab(selected = tab == e, onClick = { tab = e },
+                    Tab(selected = tab == e, onClick = { tab = e; if (e !in loaded) loaded.add(e) },
                         text = { Text(e.label, maxLines = 1) }, icon = { Icon(e.icon, null) })
                 }
             }
         }
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
-            key(tab) {
-                AndroidView({ c ->
-                    webs.getOrPut(tab) {
-                        val e = tab
-                        createWeb(c, e, data, cacheUri(c, "search.jpg"), adult) { progress[e] = it }
-                    }.also { (it.parent as? ViewGroup)?.removeView(it) }
-                }, Modifier.fillMaxSize())
+            // Hidden tabs stay attached at alpha 0 so their pages keep loading.
+            loaded.forEach { e ->
+                key(e) {
+                    AndroidView(
+                        factory = { c ->
+                            createWeb(c, e, data, cacheUri(c, "search.jpg"), adult) { progress[e] = it }.also { webs[e] = it }
+                        },
+                        update = { it.alpha = if (e == tab) 1f else 0f },
+                        modifier = Modifier.fillMaxSize().zIndex(if (e == tab) 1f else 0f))
+                }
             }
             val p = progress[tab] ?: 0
-            if (p < 100) LinearWavyProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth())
-            if (p < 60) LoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
+            if (p < 100) LinearWavyProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().zIndex(2f))
         }
     }
 }
