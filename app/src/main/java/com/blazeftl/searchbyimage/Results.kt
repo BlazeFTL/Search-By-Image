@@ -6,10 +6,13 @@ import android.annotation.SuppressLint
 import android.content.*
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
+import android.widget.Toast
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.*
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -34,7 +37,7 @@ import java.io.File
 enum class Engine(val label: String, val home: String, val icon: ImageVector) {
     Lens("Google Lens", "https://lens.google.com/", Icons.Outlined.CenterFocusStrong),
     Yandex("Yandex", "https://yandex.com/", Icons.Outlined.TravelExplore),
-    Lenso("Lenso.ai", "https://lenso.ai/", Icons.Outlined.Face),
+    Lenso("Lenso.ai", "https://lenso.ai/en", Icons.Outlined.Face),
     Bing("Bing", "https://www.bing.com/", Icons.Outlined.Search),
     TinEye("TinEye", "https://tineye.com/", Icons.Outlined.RemoveRedEye),
     DuckAI("Duck.ai", "https://duck.ai/", Icons.Outlined.SmartToy),
@@ -52,7 +55,7 @@ private const val PROMPT = "Describe this image and suggest its source."
 private fun safeCookies(adult: Boolean) = CookieManager.getInstance().run {
     setCookie("https://www.google.com", "PREF=f2=${if (adult) "8000000" else "0"}; domain=.google.com")
     setCookie("https://yandex.com", "yp=2147483647.sp.family%3A${if (adult) 0 else 2}; domain=.yandex.com")
-    setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=${if (adult) "OFF" else "DEMOTE"}; domain=.bing.com")
+    setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=${if (adult) "OFF" else "STRICT"}; domain=.bing.com")
 }
 
 /*
@@ -71,11 +74,11 @@ const r=await fetch('https://tineye.com/api/v1/result_json/?sort=score&order=des
 if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();
 location.replace('https://tineye.com/search/'+j.query_hash+'?sort=score&order=desc')"""
         // Bing needs both fields; without cbir=sbi it shows a page with no visual results.
-        else -> "const f=form('https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIESR');add(f,'cbir','sbi');add(f,'imageBin',d);f.submit()"
+        else -> "const f=form('https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP');add(f,'cbir','sbi');add(f,'imageBin',d);f.submit()"
     }
     return """<meta name="viewport" content="width=device-width"><body><script>
 (async()=>{const d='$data',file=new File([Uint8Array.from(atob(d),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'});
-const form=a=>{const f=document.createElement('form');f.method='post';f.enctype='multipart/form-data';f.action=a;document.body.appendChild(f);return f};
+const form=a=>{const f=document.createElement('form');f.style.display='none';f.method='post';f.enctype='multipart/form-data';f.action=a;document.body.appendChild(f);return f};
 const add=(f,n,v)=>{const i=document.createElement('input');i.type='hidden';i.name=n;if(v)i.value=v;f.appendChild(i);return i};
 $run
 })().catch(e=>document.body.textContent='Upload failed: '+e.message)</script>"""
@@ -96,6 +99,8 @@ private fun injectFile(data: String) = """(()=>{let n=0;const t=setInterval(()=>
 if(i){const x=new DataTransfer();x.items.add(new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));
 i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));clearInterval(t)}if(++n>40)clearInterval(t)},500)})()"""
 
+private val logs = mutableMapOf<Engine, StringBuffer>()
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, progress: (Int) -> Unit) =
     WebView(c).apply {
@@ -107,36 +112,46 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         // Brave's mobile /ask page has no image composer.
         if (e == Engine.Brave) {
             settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
         }
         var done = false
+        val start = SystemClock.elapsedRealtime()
+        val buffer = StringBuffer().also { logs[e] = it }
+        fun log(m: String) {
+            if (buffer.length < 40_000) buffer.append("+${SystemClock.elapsedRealtime() - start} ${m.take(160)}\n")
+        }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
                 r.url.scheme != "http" && r.url.scheme != "https"
 
-            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? =
-                if (!r.isForMainFrame && BLOCKED.containsMatchIn(r.url.toString()))
-                    WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                else null
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                val block = !r.isForMainFrame && BLOCKED.containsMatchIn(r.url.toString())
+                log("${if (block) "BLOCK" else r.method} ${r.url}")
+                return if (block) WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+            }
+
+            override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) = log("START $url")
+            override fun onPageCommitVisible(v: WebView, url: String) = log("VISIBLE $url")
+            override fun onReceivedError(v: WebView, r: WebResourceRequest, error: WebResourceError) =
+                log("ERROR ${error.description} ${r.url}")
+            override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, res: WebResourceResponse) =
+                log("HTTP ${res.statusCode} ${r.url}")
 
             override fun onPageFinished(v: WebView, url: String) {
+                log("DONE $url")
                 if (e.chat) { v.evaluateJavascript(chatScript(e, data), null); return }
                 if (done) return
-                // fb=1: Bing could not caption the image, so open its visual matches for the same upload.
-                val u = Uri.parse(url)
-                val bcid = if (e == Engine.Bing && u.isHierarchical && u.getQueryParameter("fb") == "1") u.getQueryParameter("bcid") else null
-                if (bcid != null) {
-                    v.evaluateJavascript("location.replace('https://www.bing.com/images/search?view=detailV2&iss=SBIUPLOADGET&FORM=SBIWPA&insightsToken=bcid_${Uri.encode(bcid)}')", null)
-                    return
-                }
                 if (e == Engine.Lenso) { done = true; v.evaluateJavascript(injectFile(data), null) }
                 else if (url.startsWith("http") && url != e.home) { done = true; v.clearHistory() }
             }
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                log("CONSOLE ${m.message()}")
+                return false
+            }
+
             override fun onProgressChanged(v: WebView, p: Int) {
                 val u = v.url
                 // Keep the top bar up while the upload page is still sending.
@@ -181,7 +196,13 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(tab.label) },
+                title = {
+                    Text(tab.label, Modifier.combinedClickable(onLongClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("log", "${tab.label}\n${logs[tab]}"))
+                        Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                    }) {})
+                },
                 navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
                 actions = {
                     IconButton({
