@@ -19,18 +19,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-enum class Engine(val label: String, val home: String) {
-    Lens("Google Lens", "https://lens.google.com/"),
-    Yandex("Yandex", "https://yandex.com/"),
-    Lenso("Lenso.ai", "https://lenso.ai/"),
-    Bing("Bing", "https://www.bing.com/")
+enum class Engine(val label: String, val home: String, val icon: ImageVector) {
+    Lens("Google Lens", "https://lens.google.com/", Icons.Outlined.CenterFocusStrong),
+    Yandex("Yandex", "https://yandex.com/", Icons.Outlined.TravelExplore),
+    Lenso("Lenso.ai", "https://lenso.ai/", Icons.Outlined.Face),
+    Bing("Bing", "https://www.bing.com/", Icons.Outlined.Search),
+    TinEye("TinEye", "https://tineye.com/", Icons.Outlined.RemoveRedEye),
+    DuckAI("Duck.ai", "https://duck.ai/", Icons.Outlined.SmartToy),
+    Brave("Brave AI", "https://search.brave.com/ask", Icons.Outlined.Shield);
+
+    val chat get() = this == DuckAI || this == Brave
 }
+
+private const val PROMPT = "Describe this image and suggest its source."
 
 private fun safeCookies(adult: Boolean) = CookieManager.getInstance().run {
     setCookie("https://www.google.com", "PREF=f2=${if (adult) "8000000" else "0"}; domain=.google.com")
@@ -38,18 +46,41 @@ private fun safeCookies(adult: Boolean) = CookieManager.getInstance().run {
     setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=${if (adult) "OFF" else "STRICT"}; domain=.bing.com")
 }
 
-/** Auto-submitting upload form, loaded under the engine's own origin. */
+/*
+ * Upload page loaded under the engine's own origin.
+ * Yandex, Bing, TinEye and the AI chat flows are adapted from AKS-Labs/CircleToSearch (GPL-3.0):
+ * utils/ImageSearchUploader.kt and utils/AiChatUploader.kt. If an engine breaks, check those files first.
+ */
 private fun uploadPage(e: Engine, data: String, adult: Boolean): String {
-    val safe = if (adult) "off" else "active"
-    val (action, field) = when (e) {
-        Engine.Lens -> "https://lens.google.com/v3/upload?ep=ccm&re=dcsp&safe=$safe&st=${System.currentTimeMillis()}" to "encoded_image"
-        Engine.Yandex -> "https://yandex.com/images/search?rpt=imageview" to "upfile"
-        else -> "https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP&sbisrc=ImgPaste&adlt=${if (adult) "off" else "strict"}" to "imageBin"
+    val run = when (e) {
+        Engine.Lens -> "const f=form('https://lens.google.com/v3/upload?ep=ccm&re=dcsp&safe=${if (adult) "off" else "active"}&st='+Date.now()),i=add(f,'encoded_image');i.type='file';const t=new DataTransfer();t.items.add(file);i.files=t.files;f.submit()"
+        Engine.Yandex -> """const r=await fetch('https://yandex.com/images-apphost/image-download?cbird=111&images_avatars_size=preview&images_avatars_namespace=images-cbir',{method:'POST',body:file});
+if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();
+location.replace('https://yandex.com/images/search?rpt=imageview&url='+encodeURIComponent(j.sizes.orig.path)+'&cbir_id='+encodeURIComponent(j.cbir_id)+'&cbir_page=search-by-image')"""
+        Engine.TinEye -> """const b=new FormData();b.append('image',file);
+const r=await fetch('https://tineye.com/api/v1/result_json/?sort=score&order=desc',{method:'POST',body:b,credentials:'include'});
+if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();
+location.replace('https://tineye.com/search/'+j.query_hash+'?sort=score&order=desc')"""
+        // Bing needs both fields; without cbir=sbi it shows a page with no visual results.
+        else -> "const f=form('https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP');add(f,'cbir','sbi');add(f,'imageBin',d);f.submit()"
     }
-    val fill = if (e == Engine.Bing) "i.type='hidden';i.value=d;"
-    else "i.type='file';const t=new DataTransfer();t.items.add(new File([Uint8Array.from(atob(d),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));i.files=t.files;"
-    return """<meta name="viewport" content="width=device-width"><form method="post" enctype="multipart/form-data" action="${action.replace("&", "&amp;")}"></form>
-<script>const d='$data',f=document.forms[0],i=document.createElement('input');i.name='$field';${fill}f.appendChild(i);f.submit()</script>"""
+    return """<meta name="viewport" content="width=device-width"><body>Uploading…<script>
+(async()=>{const d='$data',file=new File([Uint8Array.from(atob(d),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'});
+const form=a=>{const f=document.createElement('form');f.method='post';f.enctype='multipart/form-data';f.action=a;document.body.appendChild(f);return f};
+const add=(f,n,v)=>{const i=document.createElement('input');i.type='hidden';i.name=n;if(v)i.value=v;f.appendChild(i);return i};
+$run
+})().catch(e=>document.body.textContent='Upload failed: '+e.message)</script>"""
+}
+
+/** AI chats: attach the image, type the prompt, press send. */
+private fun chatScript(e: Engine, data: String): String {
+    val send = if (e == Engine.Brave) "button[aria-label=\"Ask\"]" else "button[type=submit]"
+    return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;let n=0,a=0;const t=setInterval(()=>{if(++n>120)return clearInterval(t);
+const i=document.querySelector('input[type=file]'),m=document.querySelector('textarea');if(!i||!m)return;
+if(!a){const x=new DataTransfer();x.items.add(new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n;return}
+if(m.value!=='$PROMPT'){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(m,'$PROMPT');m.dispatchEvent(new Event('input',{bubbles:true}));return}
+const s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
+if(s&&n-a>4){s.click();sessionStorage.sbi=1;clearInterval(t)}else if(n-a>12)a=0},500)})()"""
 }
 
 private fun injectFile(data: String) = """(()=>{let n=0;const t=setInterval(()=>{const i=document.querySelector('input[type=file]');
@@ -70,6 +101,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
                 r.url.scheme != "http" && r.url.scheme != "https"
 
             override fun onPageFinished(v: WebView, url: String) {
+                if (e.chat) { v.evaluateJavascript(chatScript(e, data), null); return }
                 if (done) return
                 if (e == Engine.Lenso) { done = true; v.evaluateJavascript(injectFile(data), null) }
                 else if (url.startsWith("http") && url != e.home) { done = true; v.clearHistory() }
@@ -81,7 +113,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
                 cb.onReceiveValue(arrayOf(file)); return true
             }
         }
-        if (e == Engine.Lenso) loadUrl(e.home)
+        if (e == Engine.Lenso || e.chat) loadUrl(e.home)
         else loadDataWithBaseURL(e.home, uploadPage(e, data, adult), "text/html", "utf-8", null)
     }
 
@@ -123,18 +155,12 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
                 })
         },
         bottomBar = {
-            ShortNavigationBar {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = tabs.indexOf(tab), modifier = Modifier.navigationBarsPadding(), edgePadding = 8.dp
+            ) {
                 tabs.forEach { e ->
-                    ShortNavigationBarItem(
-                        selected = tab == e, onClick = { tab = e }, label = { Text(e.label, maxLines = 1) },
-                        icon = {
-                            Icon(when (e) {
-                                Engine.Lens -> Icons.Outlined.CenterFocusStrong
-                                Engine.Yandex -> Icons.Outlined.TravelExplore
-                                Engine.Lenso -> Icons.Outlined.Face
-                                Engine.Bing -> Icons.Outlined.Search
-                            }, null)
-                        })
+                    Tab(selected = tab == e, onClick = { tab = e },
+                        text = { Text(e.label, maxLines = 1) }, icon = { Icon(e.icon, null) })
                 }
             }
         }
