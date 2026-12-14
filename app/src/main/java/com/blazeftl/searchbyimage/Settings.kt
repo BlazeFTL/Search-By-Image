@@ -20,9 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,33 +32,19 @@ import androidx.compose.ui.unit.dp
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
-enum class Accent(
-    val label: String, val mixed: Boolean,
-    val primary: Long, val container: Long, val onContainer: Long,
-    val second: Long, val onSecond: Long,
-    val third: Long, val thirdContainer: Long, val onThird: Long,
-    val bg: Long, val deep: Long
-) {
-    Purple("Purple", false, 0xFF6750A4, 0xFFE9DDFF, 0xFF4F378A, 0xFFE8DFF5, 0xFF494456, 0xFF7D5260, 0xFFFFD9E3, 0xFF633B48, 0xFFFDF7FF, 0xFFE2D9EF),
-    Indigo("Indigo", false, 0xFF4355B9, 0xFFDEE0FF, 0xFF293CA0, 0xFFE0E1F9, 0xFF434659, 0xFF7A5170, 0xFFFFD7F1, 0xFF603A57, 0xFFFBF8FF, 0xFFDBDBF0),
-    Blue("Blue", false, 0xFF0856CF, 0xFFDAE2FF, 0xFF0040A1, 0xFFDCE2F9, 0xFF404659, 0xFF7A5079, 0xFFFFD6FA, 0xFF603960, 0xFFFAF8FF, 0xFFD8DCF0),
-    Sky("Sky", false, 0xFF01629D, 0xFFCFE5FF, 0xFF004A78, 0xFFD8E3F3, 0xFF3D4854, 0xFF685878, 0xFFF0DBFF, 0xFF50405F, 0xFFF7F9FF, 0xFFD2DEEE),
-    Teal("Teal", false, 0xFF006A6A, 0xFFA0F0F0, 0xFF004F4F, 0xFFD6E6E5, 0xFF3B4949, 0xFF525F72, 0xFFD6E3FA, 0xFF3B485A, 0xFFF1FBFA, 0xFFCAE1E0),
-    Green("Green", false, 0xFF386A20, 0xFFB8F398, 0xFF205107, 0xFFDAE7CD, 0xFF3F4A37, 0xFF386666, 0xFFBCEBEC, 0xFF1F4E4E, 0xFFF7FBED, 0xFFD5E1C8),
-    Lime("Lime", false, 0xFF596400, 0xFFDDEB80, 0xFF434B00, 0xFFE3E5C7, 0xFF464833, 0xFF3E665B, 0xFFC1ECDE, 0xFF264E44, 0xFFFBFAE9, 0xFFDDDFC0),
-    Amber("Amber", false, 0xFF7B5800, 0xFFFFDEA6, 0xFF5D4200, 0xFFF2E0C6, 0xFF504532, 0xFF51644A, 0xFFD3E9C8, 0xFF394C34, 0xFFFFF8F3, 0xFFEEDABB),
-    Orange("Orange", false, 0xFF8B5000, 0xFFFFDCBE, 0xFF6A3C00, 0xFFFADDC6, 0xFF564332, 0xFF59623E, 0xFFDDE7B9, 0xFF424A28, 0xFFFFF8F5, 0xFFF6D7BE),
-    Red("Red", false, 0xFFB4271F, 0xFFFFDAD5, 0xFF910809, 0xFFFFDAD5, 0xFF5D3F3B, 0xFF755A1A, 0xFFFFDF9E, 0xFF5B4301, 0xFFFFF8F7, 0xFFFBD4CF),
-    Pink("Pink", false, 0xFFA53169, 0xFFFFD9E4, 0xFF861551, 0xFFFFD9E4, 0xFF5A3F49, 0xFF855329, 0xFFFFDCC4, 0xFF693C14, 0xFFFFF8F8, 0xFFF6D4DE),
-    Slate("Slate", false, 0xFF555F6D, 0xFFD9E3F4, 0xFF3E4855, 0xFFE2E2E6, 0xFF45474A, 0xFF635C65, 0xFFEADFEA, 0xFF4B454D, 0xFFFAF9FB, 0xFFDDDCE0),
-    Sunset("Sunset", true, 0xFF9A4600, 0xFFFFDBC9, 0xFF753400, 0xFFFFDBC9, 0xFF5C4131, 0xFFA33465, 0xFFFFD9E3, 0xFF841A4D, 0xFFFFF8F5, 0xFFF9D6C3),
-    Ocean("Ocean", true, 0xFF0856CF, 0xFFDAE2FF, 0xFF0040A1, 0xFFDCE2F9, 0xFF404659, 0xFF006A6A, 0xFFA0F0F0, 0xFF004F4F, 0xFFFAF8FF, 0xFFD8DCF0),
-    Forest("Forest", true, 0xFF386A20, 0xFFB8F398, 0xFF205107, 0xFFDAE7CD, 0xFF3F4A37, 0xFF7B5800, 0xFFFFDEA6, 0xFF5D4200, 0xFFF7FBED, 0xFFD5E1C8),
-    Berry("Berry", true, 0xFF6750A4, 0xFFE9DDFF, 0xFF4F378A, 0xFFE8DFF5, 0xFF494456, 0xFFA33468, 0xFFFFD9E4, 0xFF841A50, 0xFFFDF7FF, 0xFFE2D9EF),
-    Aurora("Aurora", true, 0xFF006A6A, 0xFFA0F0F0, 0xFF004F4F, 0xFFD6E6E5, 0xFF3B4949, 0xFF6750A4, 0xFFE9DDFF, 0xFF4F378A, 0xFFF1FBFA, 0xFFCAE1E0),
-    Ember("Ember", true, 0xFFB4271F, 0xFFFFDAD5, 0xFF910809, 0xFFFFDAD5, 0xFF5D3F3B, 0xFF7B5800, 0xFFFFDEA6, 0xFF5D4200, 0xFFFFF8F7, 0xFFFBD4CF),
-    Lagoon("Lagoon", true, 0xFF01629D, 0xFFCFE5FF, 0xFF004A78, 0xFFD8E3F3, 0xFF3D4854, 0xFF386A20, 0xFFB8F398, 0xFF205107, 0xFFF7F9FF, 0xFFD2DEEE),
-    Dusk("Dusk", true, 0xFF4355B9, 0xFFDEE0FF, 0xFF293CA0, 0xFFE0E1F9, 0xFF434659, 0xFFA33468, 0xFFFFD9E4, 0xFF841A50, 0xFFFBF8FF, 0xFFDBDBF0);
+/** A second hue makes the accent mixed. */
+enum class Accent(private val main: Long, private val blend: Long? = null) {
+    Violet(0xFF7C3AED), Indigo(0xFF4F46E5), Blue(0xFF2563EB), Sky(0xFF0284C7),
+    Teal(0xFF00897B), Emerald(0xFF15803D), Gold(0xFFB7791F), Orange(0xFFE8590C),
+    Red(0xFFDC2626), Rose(0xFFE11D63), Fuchsia(0xFFC026D3), Midnight(0xFF334155),
+    Sunset(0xFFE8590C, 0xFFE11D63), Ocean(0xFF2563EB, 0xFF06B6D4),
+    Aurora(0xFF059669, 0xFF7C3AED), Berry(0xFFC026D3, 0xFF4F46E5),
+    Candy(0xFFEC4899, 0xFF8B5CF6), Ember(0xFFDC2626, 0xFFF59E0B),
+    Lagoon(0xFF0D9488, 0xFF2563EB), Dusk(0xFF4F46E5, 0xFFF43F5E);
+
+    val mixed get() = blend != null
+    val primary get() = Color(main)
+    val second get() = Color(blend ?: main)
 }
 
 enum class AddOption(val label: String, val hint: String, val icon: ImageVector) {
@@ -70,7 +55,7 @@ enum class AddOption(val label: String, val hint: String, val icon: ImageVector)
 }
 
 class Config(private val p: SharedPreferences) {
-    var accent by stored(Accent.entries.find { it.name == p.getString("accent", null) } ?: Accent.Purple) { putString("accent", it.name) }
+    var accent by stored(Accent.entries.find { it.name == p.getString("accent", null) } ?: Accent.Violet) { putString("accent", it.name) }
     var tint by stored(p.getBoolean("tint", true)) { putBoolean("tint", it) }
     var adult by stored(p.getBoolean("adult", false)) { putBoolean("adult", it) }
     var preferred by stored(p.getString("engine", Engine.Lens.name)!!) { putString("engine", it) }
@@ -97,13 +82,17 @@ class Config(private val p: SharedPreferences) {
 }
 
 fun scheme(a: Accent, tint: Boolean): ColorScheme {
-    val base = if (tint) Color(a.bg) else Color.White
-    val deep = Color(a.deep)
+    val p = a.primary
+    val s = a.second
+    fun pale(color: Color, amount: Float) = lerp(Color.White, color, amount)
+    fun ink(color: Color) = lerp(color, Color.Black, 0.35f)
+    val base = if (tint) pale(p, 0.05f) else Color.White
+    val deep = pale(p, 0.2f)
     return expressiveLightColorScheme().copy(
-        primary = Color(a.primary), surfaceTint = Color(a.primary),
-        primaryContainer = Color(a.container), onPrimaryContainer = Color(a.onContainer),
-        secondary = Color(a.onSecond), secondaryContainer = Color(a.second), onSecondaryContainer = Color(a.onSecond),
-        tertiary = Color(a.third), tertiaryContainer = Color(a.thirdContainer), onTertiaryContainer = Color(a.onThird),
+        primary = p, surfaceTint = p,
+        primaryContainer = pale(p, 0.18f), onPrimaryContainer = ink(p),
+        secondary = ink(s), secondaryContainer = pale(s, 0.18f), onSecondaryContainer = ink(s),
+        tertiary = s, tertiaryContainer = pale(s, 0.18f), onTertiaryContainer = ink(s),
         background = base, surface = base,
         surfaceContainerLowest = Color.White,
         surfaceContainerLow = lerp(base, deep, 0.25f),
@@ -342,7 +331,7 @@ private fun AccentCard(config: Config, shape: Shape) {
                 Tile(Icons.Outlined.ColorLens, c.primaryContainer, c.onPrimaryContainer)
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(config.accent.label, style = MaterialTheme.typography.titleMedium)
+                    Text(config.accent.name, style = MaterialTheme.typography.titleMedium)
                     Text(if (config.accent.mixed) "Mixed accent" else "Solid accent",
                         style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                 }
@@ -365,15 +354,12 @@ private fun Swatches(title: String, mixed: Boolean, config: Config) {
 @Composable
 private fun Swatch(a: Accent, selected: Boolean, pick: () -> Unit) {
     val radius by animateDpAsState(if (selected) 14.dp else 24.dp)
-    val second = Color(a.third)
+    // Solid accents get a soft sheen; mixed ones blend both hues.
+    val start = if (a.mixed) a.primary else lerp(a.primary, Color.White, 0.25f)
     Box(
-        Modifier.size(48.dp).clip(RoundedCornerShape(radius)).background(Color(a.primary))
-            .drawBehind {
-                if (a.mixed) drawPath(Path().apply {
-                    moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
-                }, second)
-            }
+        Modifier.size(48.dp).clip(RoundedCornerShape(radius))
+            .background(Brush.linearGradient(listOf(start, a.second)))
             .selectable(selected, role = Role.RadioButton, onClick = pick),
         Alignment.Center
-    ) { if (selected) Icon(Icons.Outlined.Check, a.label, tint = Color.White) }
+    ) { if (selected) Icon(Icons.Outlined.Check, a.name, tint = Color.White) }
 }

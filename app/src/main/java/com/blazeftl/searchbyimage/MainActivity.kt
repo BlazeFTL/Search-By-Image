@@ -3,9 +3,11 @@
 package com.blazeftl.searchbyimage
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.*
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
@@ -23,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,10 +36,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
+        val shared = intent.takeIf { it.action == Intent.ACTION_SEND }
+            ?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_STREAM, Uri::class.java) }
         setContent {
             val config = remember { Config(getSharedPreferences("s", 0)) }
             MaterialExpressiveTheme(colorScheme = scheme(config.accent, config.tint)) {
-                Surface(Modifier.fillMaxSize()) { App(config) }
+                Surface(Modifier.fillMaxSize()) { App(config, shared) }
             }
         }
     }
@@ -64,9 +69,17 @@ fun Bitmap.enhance(): Bitmap {
 }
 
 @Composable
-fun App(config: Config) {
+fun App(config: Config, shared: Uri?) {
     var screen by remember { mutableStateOf("home") }
     var image by remember { mutableStateOf<Bitmap?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Image shared from another app.
+    LaunchedEffect(shared) {
+        val uri = shared ?: return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { decode(ImageDecoder.createSource(context.contentResolver, uri)) } }
+            .onSuccess { image = it }
+            .onFailure { Toast.makeText(context, "Could not load image", Toast.LENGTH_SHORT).show() }
+    }
     BackHandler(screen != "home") { screen = "home" }
     // Home stays composed state-wise because image is hoisted here.
     when (screen) {
