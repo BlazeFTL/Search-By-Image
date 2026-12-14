@@ -78,6 +78,7 @@ class Config(private val p: SharedPreferences) {
     var hiddenEngines by strings("hiddenEngines")
     var preload by strings("preload", "Lens", "Yandex", "Lenso")
     var delaySec by stored(p.getInt("delay", 5)) { putInt("delay", it) }
+    var prompt by stored(p.getString("prompt", "")!!) { putString("prompt", it) }
 
     private fun strings(key: String, vararg default: String): ReadWriteProperty<Any?, Set<String>> =
         stored(p.getStringSet(key, default.toSet())!!.toSet()) { putStringSet(key, it) }
@@ -119,7 +120,8 @@ fun scheme(a: Accent, tint: Boolean): ColorScheme {
 @Composable
 fun Settings(config: Config, back: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var editPrompt by remember { mutableStateOf(false) }
+    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val c = MaterialTheme.colorScheme
     val visible = Engine.entries.filter { it.name !in config.hiddenEngines }
     val shownAdd = AddOption.entries.count { it.name !in config.hiddenAdd }
@@ -128,10 +130,17 @@ fun Settings(config: Config, back: () -> Unit) {
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = c.background,
         topBar = {
-            LargeFlexibleTopAppBar(
+            TopAppBar(
                 title = { Text("Settings") },
-                subtitle = { Text("By BlazeFTL") },
-                navigationIcon = { FilledTonalIconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
+                navigationIcon = {
+                    FilledTonalIconButton(back, Modifier.padding(horizontal = 8.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    Text("By BlazeFTL", Modifier.padding(end = 16.dp),
+                        style = MaterialTheme.typography.labelLarge, color = c.onSurfaceVariant)
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = c.background, scrolledContainerColor = c.surfaceContainer),
                 scrollBehavior = scroll)
         }
@@ -189,6 +198,14 @@ fun Settings(config: Config, back: () -> Unit) {
                 }
             }
 
+            Section(Icons.Outlined.AutoAwesome, "AI prompt", "Sent with your image to Duck.ai and Brave AI.") {
+                val text = config.prompt.ifBlank { DEFAULT_PROMPT }.replace('\n', ' ')
+                Item(0, 1, "Custom prompt",
+                    tile = { Tile(Icons.Outlined.EditNote, c.secondaryContainer, c.onSecondaryContainer) },
+                    supporting = if (text.length > 100) text.take(100) + "…" else text,
+                    onClick = { editPrompt = true })
+            }
+
             Section(Icons.Outlined.Bolt, "Preload tabs",
                 "Load these in the background so results are ready when you switch. Your first engine always loads. AI chats send the image as soon as they load.") {
                 Surface(Modifier.fillMaxWidth(), shape = segment(0, 1), color = c.surfaceContainer) {
@@ -234,6 +251,27 @@ fun Settings(config: Config, back: () -> Unit) {
         text = { Text("Turning this on may show explicit images in results. Only continue if you're 18 or older.") },
         confirmButton = { TextButton({ config.adult = true; confirm = false }) { Text("I'm 18 or older") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
+    if (editPrompt) {
+        var text by remember { mutableStateOf(config.prompt.ifBlank { DEFAULT_PROMPT }) }
+        AlertDialog(
+            onDismissRequest = { editPrompt = false },
+            title = { Text("Custom prompt") },
+            text = {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text(DEFAULT_PROMPT) }, minLines = 3, maxLines = 6)
+            },
+            confirmButton = {
+                TextButton({
+                    val new = text.replace("\r", "").trim()
+                    config.prompt = if (new == DEFAULT_PROMPT) "" else new
+                    editPrompt = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton({ config.prompt = ""; editPrompt = false }) { Text("Reset") }
+                TextButton({ editPrompt = false }) { Text("Cancel") }
+            })
+    }
 }
 
 private fun segment(i: Int, n: Int): Shape {

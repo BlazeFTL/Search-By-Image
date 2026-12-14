@@ -35,6 +35,7 @@ import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -55,7 +56,7 @@ enum class Engine(val label: String, val home: String, val icon: ImageVector) {
 // lenso.ai/xxxx/ is a randomly named first-party tracker script.
 private val BLOCKED = Regex("""//(www\.)?(googletagmanager\.com|google-analytics\.com|bzrcdn\.openai\.com)/|/particles(\.min)?\.js|^https://lenso\.ai/[a-z0-9]{4}/$""")
 
-private const val PROMPT = "Describe this image and suggest its source."
+const val DEFAULT_PROMPT = "Describe this image and suggest its source."
 
 private fun safeCookies(adult: Boolean) = CookieManager.getInstance().run {
     setCookie("https://www.google.com", "PREF=f2=${if (adult) "8000000" else "0"}; domain=.google.com")
@@ -90,12 +91,13 @@ $run
 }
 
 /** AI chats: attach the image as soon as the composer exists, type the prompt, press send. */
-private fun chatScript(e: Engine, data: String): String {
+private fun chatScript(e: Engine, data: String, prompt: String): String {
     val send = if (e == Engine.Brave) "button[aria-label=\"Ask\"]" else "button[type=submit]"
     // An early attach can be lost before the page is interactive, so retry until the page reacts to it.
     return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;
 const f=new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'});
 const seen=()=>document.querySelectorAll('img[src^="blob:"],img[src^="data:image/jpeg"],img[src^="data:image/webp"]').length;
+const q=${JSONObject.quote(prompt)};
 let n=0,a=0,ok=0,el,base=0,late=0;const t=setInterval(()=>{if(++n>600)return clearInterval(t);
 const m=document.querySelector('textarea'),s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
 if(!ok){const i=document.querySelector('input[type=file]');
@@ -104,7 +106,7 @@ else if(i&&document.readyState!=='loading'&&(!a||n-a>=25)){if(!a)base=seen();el=
 const x=new DataTransfer();x.items.add(f);i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n;console.log('sbi attach')}
 return}
 if(!m)return;
-if(m.value!=='$PROMPT'){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(m,'$PROMPT');m.dispatchEvent(new Event('input',{bubbles:true}));return}
+if(m.value!==q){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(m,q);m.dispatchEvent(new Event('input',{bubbles:true}));return}
 if(s&&n-a>=15){s.click();sessionStorage.sbi=1;clearInterval(t);console.log('sbi sent')}},100)})()"""
 }
 
@@ -172,7 +174,7 @@ private fun disguise(w: WebView, log: (String) -> Unit) {
 
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, progress: (Int) -> Unit) =
+private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, prompt: String, progress: (Int) -> Unit) =
     WebView(c).apply {
         layoutParams = ViewGroup.LayoutParams(-1, -1)
         settings.javaScriptEnabled = true
@@ -206,7 +208,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
             override fun onPageCommitVisible(v: WebView, url: String) {
                 log("VISIBLE $url")
                 // Don't wait for every resource to finish before attaching.
-                if (e.chat) v.evaluateJavascript(chatScript(e, data), null)
+                if (e.chat) v.evaluateJavascript(chatScript(e, data, prompt), null)
             }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, error: WebResourceError) =
                 log("ERROR ${error.description} ${r.url}")
@@ -215,7 +217,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
 
             override fun onPageFinished(v: WebView, url: String) {
                 log("DONE $url")
-                if (e.chat) { v.evaluateJavascript(chatScript(e, data), null); return }
+                if (e.chat) { v.evaluateJavascript(chatScript(e, data, prompt), null); return }
                 if (done) return
                 if (e == Engine.Lenso) { done = true; v.evaluateJavascript(injectFile(data), null) }
                 else if (url.startsWith("http") && url != e.home) { done = true; v.clearHistory() }
@@ -246,6 +248,7 @@ fun Results(image: Bitmap, config: Config, back: () -> Unit) {
     val context = LocalContext.current
     val first = remember { Engine.valueOf(config.preferred) }
     val adult = remember { config.adult }
+    val prompt = remember { config.prompt.ifBlank { DEFAULT_PROMPT } }
     val tabs = remember { listOf(first) + Engine.entries.filter { it != first && it.name !in config.hiddenEngines } }
     var tab by remember { mutableStateOf(first) }
     val progress = remember { mutableStateMapOf<Engine, Int>() }
@@ -326,7 +329,7 @@ fun Results(image: Bitmap, config: Config, back: () -> Unit) {
                 key(e) {
                     AndroidView(
                         factory = { c ->
-                            createWeb(c, e, if (e.chat) small.value else data, cacheUri(c, "search.jpg"), adult) { progress[e] = it }.also { webs[e] = it }
+                            createWeb(c, e, if (e.chat) small.value else data, cacheUri(c, "search.jpg"), adult, prompt) { progress[e] = it }.also { webs[e] = it }
                         },
                         update = { it.alpha = if (e == tab) 1f else 0f },
                         modifier = Modifier.fillMaxSize().zIndex(if (e == tab) 1f else 0f))
