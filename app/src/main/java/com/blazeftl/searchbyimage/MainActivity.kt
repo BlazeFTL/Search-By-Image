@@ -19,10 +19,12 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -68,10 +70,18 @@ fun Bitmap.enhance(): Bitmap {
     return out
 }
 
+// GET_CONTENT lists gallery and file manager apps. "*/*" plus a MIME filter keeps the
+// Photo Picker from taking over, as it does for a plain "image/*" request.
+class ImageFile : ActivityResultContracts.GetContent() {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, "*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(input))
+}
+
 @Composable
 fun App(config: Config, shared: Uri?) {
     var screen by remember { mutableStateOf("home") }
     var image by remember { mutableStateOf<Bitmap?>(null) }
+    var guide by rememberSaveable { mutableStateOf(shared == null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Image shared from another app.
     LaunchedEffect(shared) {
@@ -83,14 +93,14 @@ fun App(config: Config, shared: Uri?) {
     BackHandler(screen != "home") { screen = "home" }
     // Home stays composed state-wise because image is hoisted here.
     when (screen) {
-        "home" -> Home(image, { image = it }, config, { screen = "results" }, { screen = "settings" })
+        "home" -> Home(image, { image = it }, config, guide, { guide = false }, { screen = "results" }, { screen = "settings" })
         "results" -> Results(image!!, config) { screen = "home" }
         else -> Settings(config) { screen = "home" }
     }
 }
 
 @Composable
-fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () -> Unit, settings: () -> Unit) {
+fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, guide: Boolean, dismissGuide: () -> Unit, search: () -> Unit, settings: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
@@ -109,8 +119,7 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () 
     fun open(uri: Uri) = load { decode(ImageDecoder.createSource(context.contentResolver, uri)) }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::open) }
-    // System file browser limited to images.
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::open) }
+    val files = rememberLauncherForActivityResult(remember { ImageFile() }) { it?.let(::open) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) {
         if (it) open(cacheUri(context, "camera.jpg"))
     }
@@ -119,10 +128,14 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () 
         when (option) {
             AddOption.Camera -> camera.launch(cacheUri(context, "camera.jpg"))
             AddOption.Gallery -> gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            AddOption.Files -> files.launch(arrayOf("image/*"))
+            AddOption.Files -> files.launch("image/*")
             AddOption.Link -> askUrl = true
         }
     }
+
+    val showGuide = guide && image == null
+    if (image != null) LaunchedEffect(Unit) { dismissGuide() }
+    val itemWidth = 136.dp * LocalDensity.current.fontScale
 
     Scaffold(
         topBar = {
@@ -140,11 +153,11 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () 
                     if (go) search()
                 }
             } else {
-                if (image == null) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (image == null) { if (!showGuide) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.ImageSearch, null, Modifier.size(72.dp), MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(16.dp))
                     Text("Add an image to search", style = MaterialTheme.typography.titleMedium)
-                } else {
+                } } else {
                     androidx.compose.foundation.Image(
                         bitmap = image.asImageBitmap(), contentDescription = null,
                         modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = 160.dp))
@@ -161,11 +174,12 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () 
                     }
                 }
                 if (loading) ContainedLoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
+                Guide(showGuide, AddOption.entries.filter { it.name !in config.hiddenAdd }, dismissGuide)
                 FloatingActionButtonMenu(
                     expanded = expanded,
                     modifier = Modifier.align(Alignment.BottomEnd),
                     button = {
-                        ToggleFloatingActionButton(expanded, { expanded = it }) {
+                        ToggleFloatingActionButton(expanded, { expanded = it; dismissGuide() }) {
                             Icon(if (checkedProgress > 0.5f) Icons.Outlined.Close else Icons.Outlined.Add, "Add image",
                                 Modifier.animateIcon({ checkedProgress }))
                         }
@@ -174,7 +188,13 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () 
                     AddOption.entries.filter { it.name !in config.hiddenAdd }.forEach { o ->
                         FloatingActionButtonMenuItem(
                             onClick = { expanded = false; add(o) },
-                            icon = { Icon(o.icon, null) }, text = { Text(o.label) })
+                            // Icon lives in the text slot so every item has one width with centered content.
+                            icon = {},
+                            text = {
+                                Row(Modifier.width(itemWidth), Arrangement.Center, Alignment.CenterVertically) {
+                                    Icon(o.icon, null); Spacer(Modifier.width(8.dp)); Text(o.label, maxLines = 1)
+                                }
+                            })
                     }
                 }
             }

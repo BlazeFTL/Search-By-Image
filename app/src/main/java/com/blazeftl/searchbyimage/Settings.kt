@@ -50,7 +50,7 @@ enum class Accent(private val main: Long, private val blend: Long? = null) {
 enum class AddOption(val label: String, val hint: String, val icon: ImageVector) {
     Camera("Camera", "Take a new photo", Icons.Outlined.PhotoCamera),
     Gallery("Gallery", "Pick from your photos", Icons.Outlined.Image),
-    Files("Files", "Browse device storage", Icons.Outlined.FolderOpen),
+    Files("Choose files", "Browse device storage", Icons.Outlined.FolderOpen),
     Link("Image link", "Paste a web address", Icons.Outlined.Link)
 }
 
