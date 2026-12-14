@@ -27,6 +27,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.webkit.CustomHeader
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,6 +114,63 @@ i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));clearInterva
 
 private val logs = mutableMapOf<Engine, StringBuffer>()
 
+private val CHROME = Regex("""Chrome/(\d+)""")
+private var headerSet = false
+
+private fun probe(ua: String, log: (String) -> Unit) = Thread {
+    val t = SystemClock.elapsedRealtime()
+    runCatching {
+        val ip = java.net.InetAddress.getAllByName("lenso.ai").joinToString { it.hostAddress.orEmpty() }
+        val dns = SystemClock.elapsedRealtime() - t
+        val c = java.net.URL("https://lenso.ai/en").openConnection() as java.net.HttpURLConnection
+        c.setRequestProperty("User-Agent", ua)
+        c.connectTimeout = 30_000
+        c.readTimeout = 90_000
+        c.instanceFollowRedirects = false
+        val code = c.responseCode
+        log("sbi probe dns ${dns}ms [$ip] http $code ${SystemClock.elapsedRealtime() - t - dns}ms")
+        c.disconnect()
+    }.onFailure { log("sbi probe fail $it ${SystemClock.elapsedRealtime() - t}ms") }
+}.start()
+
+private fun disguise(w: WebView, log: (String) -> Unit) {
+    val s = w.settings
+    val major = CHROME.find(s.userAgentString)?.groupValues?.get(1) ?: "140"
+    s.userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
+    val full = WebViewCompat.getCurrentWebViewPackage(w.context)?.versionName ?: "$major.0.0.0"
+    fun brand(n: String, v: String, f: String) =
+        UserAgentMetadata.BrandVersion.Builder().setBrand(n).setMajorVersion(v).setFullVersion(f).build()
+    runCatching {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            WebSettingsCompat.setUserAgentMetadata(s, UserAgentMetadata.Builder().setBrandVersionList(listOf(
+                brand("Chromium", major, full), brand("Not.A/Brand", "24", "24.0.0.0"), brand("Google Chrome", major, full))).build())
+            log("sbi ch ok")
+        } else log("sbi ch unsupported")
+    }.onFailure { log("sbi ch fail $it") }
+    runCatching {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) {
+            if (!headerSet) {
+                WebViewCompat.getProfile(w).addCustomHeader(
+                    CustomHeader("X-Requested-With", "", setOf("https://lenso.ai", "https://*.lenso.ai")))
+                headerSet = true
+            }
+            log("sbi xrw ok")
+        } else log("sbi xrw unsupported")
+    }.onFailure { log("sbi xrw fail $it") }
+    runCatching {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(w,
+                "if(!window.chrome)window.chrome={app:{isInstalled:false},loadTimes:function(){return{}},csi:function(){return{}}};",
+                setOf("https://lenso.ai", "https://*.lenso.ai"))
+            log("sbi js ok")
+        } else log("sbi js unsupported")
+    }.onFailure { log("sbi js fail $it") }
+    log("sbi ua ${s.userAgentString}")
+    probe(s.userAgentString, log)
+}
+
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, progress: (Int) -> Unit) =
     WebView(c).apply {
@@ -129,6 +191,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         fun log(m: String) {
             if (buffer.length < 40_000 || "sbi " in m) buffer.append("+${SystemClock.elapsedRealtime() - start} ${m.take(160)}\n")
         }
+        if (e == Engine.Lenso) disguise(this) { log(it) }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
                 r.url.scheme != "http" && r.url.scheme != "https"
