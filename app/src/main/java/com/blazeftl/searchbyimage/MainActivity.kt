@@ -12,17 +12,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -37,12 +33,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
-        val colors = expressiveLightColorScheme().copy(
-            primary = Color(0xFF6750A4), primaryContainer = Color(0xFFEADDFF),
-            secondaryContainer = Color(0xFFFFDAD4), tertiaryContainer = Color(0xFFFFDCC2),
-            background = Color.White, surface = Color.White, surfaceContainer = Color.White
-        )
-        setContent { MaterialExpressiveTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { App() } } }
+        setContent {
+            val config = remember { Config(getSharedPreferences("s", 0)) }
+            MaterialExpressiveTheme(colorScheme = scheme(config.accent, config.tint)) {
+                Surface(Modifier.fillMaxSize()) { App(config) }
+            }
+        }
     }
 }
 
@@ -68,26 +64,20 @@ fun Bitmap.enhance(): Bitmap {
 }
 
 @Composable
-fun App() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { context.getSharedPreferences("s", 0) }
+fun App(config: Config) {
     var screen by remember { mutableStateOf("home") }
     var image by remember { mutableStateOf<Bitmap?>(null) }
-    var adult by remember { mutableStateOf(prefs.getBoolean("adult", false)) }
-    var preferred by remember { mutableStateOf(prefs.getString("engine", Engine.Lens.name)!!) }
     BackHandler(screen != "home") { screen = "home" }
     // Home stays composed state-wise because image is hoisted here.
     when (screen) {
-        "home" -> Home(image, { image = it }, { screen = "results" }, { screen = "settings" })
-        "results" -> Results(image!!, Engine.valueOf(preferred), adult) { screen = "home" }
-        else -> Settings(adult, preferred,
-            { adult = it; prefs.edit().putBoolean("adult", it).apply() },
-            { preferred = it; prefs.edit().putString("engine", it).apply() }) { screen = "home" }
+        "home" -> Home(image, { image = it }, config, { screen = "results" }, { screen = "settings" })
+        "results" -> Results(image!!, config) { screen = "home" }
+        else -> Settings(config) { screen = "home" }
     }
 }
 
 @Composable
-fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, settings: () -> Unit) {
+fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, search: () -> Unit, settings: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
@@ -112,10 +102,20 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
         if (it) open(cacheUri(context, "camera.jpg"))
     }
 
+    fun add(option: AddOption) {
+        when (option) {
+            AddOption.Camera -> camera.launch(cacheUri(context, "camera.jpg"))
+            AddOption.Gallery -> gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            AddOption.Files -> files.launch(arrayOf("image/*"))
+            AddOption.Link -> askUrl = true
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Search By Image") },
-                actions = { IconButton(settings) { Icon(Icons.Outlined.Settings, "Settings") } })
+            val crop = cropping && image != null
+            TopAppBar(title = { Text(if (crop) "Crop image" else "Search By Image") },
+                actions = { if (!crop) IconButton(settings) { Icon(Icons.Outlined.Settings, "Settings") } })
         },
         snackbarHost = { SnackbarHost(snack) }
     ) { pad ->
@@ -140,6 +140,7 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
                         Tool(Icons.Outlined.SwapVert, "Flip vertically") { onImage(image.transform(sy = -1f)) }
                         Tool(Icons.Outlined.RotateRight, "Rotate") { onImage(image.transform(deg = 90f)) }
                         Tool(Icons.Outlined.Crop, "Crop") { cropping = true }
+                        Tool(Icons.Outlined.AutoFixHigh, "Auto enhance") { onImage(image.enhance()) }
                     }
                     ExtendedFloatingActionButton(search, Modifier.align(Alignment.BottomStart).padding(16.dp),
                         containerColor = MaterialTheme.colorScheme.secondaryContainer) {
@@ -157,18 +158,10 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
                         }
                     }
                 ) {
-                    @Composable
-                    fun item(icon: ImageVector, label: String, action: () -> Unit) = FloatingActionButtonMenuItem(
-                        onClick = { expanded = false; action() }, icon = { Icon(icon, null) }, text = { Text(label) })
-                    item(Icons.Outlined.PhotoCamera, "Camera") { camera.launch(cacheUri(context, "camera.jpg")) }
-                    item(Icons.Outlined.Image, "Gallery") {
-                        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    item(Icons.Outlined.FolderOpen, "Choose photo") { files.launch(arrayOf("image/*")) }
-                    item(Icons.Outlined.Link, "Image link") { askUrl = true }
-                    item(Icons.Outlined.AutoFixHigh, "Auto enhance") {
-                        if (image != null) onImage(image.enhance())
-                        else scope.launch { snack.showSnackbar("Add an image first") }
+                    AddOption.entries.filter { it.name !in config.hiddenAdd }.forEach { o ->
+                        FloatingActionButtonMenuItem(
+                            onClick = { expanded = false; add(o) },
+                            icon = { Icon(o.icon, null) }, text = { Text(o.label) })
                     }
                 }
             }
@@ -193,31 +186,3 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
 @Composable
 fun Tool(icon: ImageVector, label: String, onClick: () -> Unit) =
     FilledTonalIconButton(onClick = onClick, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp)) { Icon(icon, label) }
-
-@Composable
-fun Settings(adult: Boolean, preferred: String, setAdult: (Boolean) -> Unit, setEngine: (String) -> Unit, back: () -> Unit) {
-    var confirm by remember { mutableStateOf(false) }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Settings") },
-            navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } })
-    }) { pad ->
-        Column(Modifier.padding(pad).verticalScroll(rememberScrollState())) {
-            ListItem(
-                headlineContent = { Text("Allow 18+ results") },
-                supportingContent = { Text("Turns off SafeSearch where the site supports it") },
-                trailingContent = { Switch(adult, { if (it) confirm = true else setAdult(false) }) })
-            ListItem(headlineContent = { Text("Preferred search engine") })
-            Engine.entries.forEach { e ->
-                ListItem(
-                    headlineContent = { Text(e.label) },
-                    leadingContent = { RadioButton(preferred == e.name, { setEngine(e.name) }) })
-            }
-        }
-    }
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("Are you 18 or older?") },
-        text = { Text("Results may include explicit images.") },
-        confirmButton = { TextButton({ setAdult(true); confirm = false }) { Text("I am 18 or older") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
-}

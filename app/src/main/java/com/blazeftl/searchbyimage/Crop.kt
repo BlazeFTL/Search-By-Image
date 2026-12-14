@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -42,8 +41,10 @@ fun Cropper(image: Bitmap, cancel: () -> Unit, done: (Bitmap, Boolean) -> Unit) 
     val iw = image.width.toFloat()
     val ih = image.height.toFloat()
     val full = Rect(0f, 0f, iw, ih)
+    // Start inset so it is obvious that the box can be adjusted.
+    val initial = Rect(iw * 0.14f, ih * 0.1f, iw * 0.86f, ih * 0.9f)
     // Selection in image pixels.
-    var sel by remember(image) { mutableStateOf(full) }
+    var sel by remember(image) { mutableStateOf(initial) }
     val picture = remember(image) { image.asImageBitmap() }
     val accent = MaterialTheme.colorScheme.primary
     BackHandler(onBack = cancel)
@@ -128,11 +129,13 @@ fun Cropper(image: Bitmap, cancel: () -> Unit, done: (Bitmap, Boolean) -> Unit) 
                 drawCircle(accent, 6.dp.toPx(), it)
             }
         }
-        Row(Modifier.align(Alignment.CenterHorizontally).padding(12.dp), Arrangement.spacedBy(8.dp)) {
-            TextButton(cancel) { Text("Cancel") }
-            TextButton({ sel = full }) { Text("Reset") }
-            FilledTonalButton({ finish(false) }) { Text("Done") }
-            Button({ finish(true) }) { Text("Search") }
+        Row(Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(8.dp)) {
+            val wide = Modifier.weight(1f)
+            val tight = PaddingValues(horizontal = 4.dp)
+            FilledTonalButton(cancel, wide, contentPadding = tight) { Text("Cancel", maxLines = 1) }
+            FilledTonalButton({ sel = initial }, wide, contentPadding = tight) { Text("Reset", maxLines = 1) }
+            FilledTonalButton({ finish(false) }, wide, contentPadding = tight) { Text("Done", maxLines = 1) }
+            Button({ finish(true) }, wide, contentPadding = tight) { Text("Search", maxLines = 1) }
         }
     }
 }

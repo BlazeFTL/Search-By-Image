@@ -179,9 +179,11 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
     }
 
 @Composable
-fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
+fun Results(image: Bitmap, config: Config, back: () -> Unit) {
     val context = LocalContext.current
-    val tabs = remember { listOf(first) + Engine.entries.filter { it != first } }
+    val first = remember { Engine.valueOf(config.preferred) }
+    val adult = remember { config.adult }
+    val tabs = remember { listOf(first) + Engine.entries.filter { it != first && it.name !in config.hiddenEngines } }
     var tab by remember { mutableStateOf(first) }
     val progress = remember { mutableStateMapOf<Engine, Int>() }
     val webs = remember { mutableMapOf<Engine, WebView>() }
@@ -202,12 +204,16 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
         }
     }
     val loaded = remember { mutableStateListOf(first) }
-    // Preload the 2nd and 3rd tabs, each 5 s after the one before it has loaded.
+    // Preload the tabs chosen in Settings, each one some seconds after the previous has loaded.
     LaunchedEffect(Unit) {
-        for (i in 1..2) {
-            withTimeoutOrNull(20_000) { snapshotFlow { progress[tabs[i - 1]] }.first { it == 100 } }
-            delay(5_000)
-            if (tabs[i] !in loaded) loaded.add(tabs[i])
+        var previous = first
+        for (e in tabs.drop(1).filter { it.name in config.preload }) {
+            if (config.delaySec > 0) {
+                withTimeoutOrNull(20_000) { snapshotFlow { progress[previous] }.first { it == 100 } }
+                delay(config.delaySec * 1000L)
+            }
+            if (e !in loaded) loaded.add(e)
+            previous = e
         }
     }
     DisposableEffect(Unit) { onDispose { webs.values.forEach { it.destroy() } } }
