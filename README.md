@@ -9,15 +9,6 @@
 <p>
   <a href="https://github.com/BlazeFTL/Search-By-Image/releases"><img src="https://img.shields.io/github/downloads/BlazeFTL/Search-By-Image/total?style=for-the-badge&logo=github&label=Downloads&color=6750A4" alt="Downloads"></a>
   <a href="https://github.com/BlazeFTL/Search-By-Image/releases/latest"><img src="https://img.shields.io/github/v/release/BlazeFTL/Search-By-Image?style=for-the-badge&logo=github&label=Release&color=E5534B" alt="Release"></a>
-  <a href="https://github.com/BlazeFTL/Search-By-Image/stargazers"><img src="https://img.shields.io/github/stars/BlazeFTL/Search-By-Image?style=for-the-badge&logo=github&label=Stars&color=F59E0B" alt="Stars"></a>
-  <a href="https://github.com/BlazeFTL/Search-By-Image/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/BlazeFTL/Search-By-Image/build.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=Build" alt="Build"></a>
-</p>
-
-<p>
-  <img src="https://img.shields.io/badge/Android-9%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 9+">
-  <img src="https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin">
-  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
-  <img src="https://img.shields.io/badge/Material%203-Expressive-7C3AED?style=for-the-badge&logo=materialdesign&logoColor=white" alt="Material 3 Expressive">
 </p>
 
 <p>
