@@ -84,15 +84,23 @@ $run
 })().catch(e=>document.body.textContent='Upload failed: '+e.message)</script>"""
 }
 
-/** AI chats: attach the image, type the prompt, press send. */
+/** AI chats: attach the image as soon as the composer exists, type the prompt, press send. */
 private fun chatScript(e: Engine, data: String): String {
     val send = if (e == Engine.Brave) "button[aria-label=\"Ask\"]" else "button[type=submit]"
-    return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;let n=0,a=0,ok=0;const t=setInterval(()=>{if(++n>120)return clearInterval(t);
-const i=document.querySelector('input[type=file]'),m=document.querySelector('textarea'),s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
-if(!ok){if(a&&s&&n-a>3)ok=1;else if(i&&(!a||n-a>10)){const x=new DataTransfer();x.items.add(new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'}));i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n}return}
+    // An early attach can be lost before the page is interactive, so retry until the page reacts to it.
+    return """(()=>{if(window.sbi||sessionStorage.sbi)return;window.sbi=1;
+const f=new File([Uint8Array.from(atob('$data'),c=>c.charCodeAt(0))],'image.jpg',{type:'image/jpeg'});
+const seen=()=>document.querySelectorAll('img[src^="blob:"],img[src^="data:image/jpeg"],img[src^="data:image/webp"]').length;
+let n=0,a=0,ok=0,el,base=0,late=0;const t=setInterval(()=>{if(++n>600)return clearInterval(t);
+const m=document.querySelector('textarea'),s=[...document.querySelectorAll('$send')].find(b=>!b.disabled);
+if(!ok){const i=document.querySelector('input[type=file]');
+if(a&&(seen()>base||(i===el&&!i.files.length)||(late&&s&&n-a>=20))){ok=1;console.log('sbi attached')}
+else if(i&&document.readyState!=='loading'&&(!a||n-a>=25)){if(!a)base=seen();el=i;late=document.readyState==='complete';
+const x=new DataTransfer();x.items.add(f);i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));a=n;console.log('sbi attach')}
+return}
 if(!m)return;
 if(m.value!=='$PROMPT'){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(m,'$PROMPT');m.dispatchEvent(new Event('input',{bubbles:true}));return}
-if(s){s.click();sessionStorage.sbi=1;clearInterval(t)}},500)})()"""
+if(s&&n-a>=15){s.click();sessionStorage.sbi=1;clearInterval(t);console.log('sbi sent')}},100)})()"""
 }
 
 private fun injectFile(data: String) = """(()=>{let n=0;const t=setInterval(()=>{const i=document.querySelector('input[type=file]');
@@ -119,7 +127,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         val start = SystemClock.elapsedRealtime()
         val buffer = StringBuffer().also { logs[e] = it }
         fun log(m: String) {
-            if (buffer.length < 40_000) buffer.append("+${SystemClock.elapsedRealtime() - start} ${m.take(160)}\n")
+            if (buffer.length < 40_000 || "sbi " in m) buffer.append("+${SystemClock.elapsedRealtime() - start} ${m.take(160)}\n")
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
@@ -132,7 +140,11 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
             }
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) = log("START $url")
-            override fun onPageCommitVisible(v: WebView, url: String) = log("VISIBLE $url")
+            override fun onPageCommitVisible(v: WebView, url: String) {
+                log("VISIBLE $url")
+                // Don't wait for every resource to finish before attaching.
+                if (e.chat) v.evaluateJavascript(chatScript(e, data), null)
+            }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, error: WebResourceError) =
                 log("ERROR ${error.description} ${r.url}")
             override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, res: WebResourceResponse) =
@@ -178,6 +190,16 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
         val bytes = ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
         File(context.cacheDir, "search.jpg").writeBytes(bytes)
         Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+    // AI chats get a smaller copy so it uploads faster.
+    val small = remember {
+        lazy {
+            val max = maxOf(image.width, image.height)
+            val b = if (max <= 1024) image else Bitmap.createScaledBitmap(
+                image, (image.width * 1024 / max).coerceAtLeast(1), (image.height * 1024 / max).coerceAtLeast(1), true)
+            val out = ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
     }
     val loaded = remember { mutableStateListOf(first) }
     // Preload the 2nd and 3rd tabs, each 5 s after the one before it has loaded.
@@ -235,7 +257,7 @@ fun Results(image: Bitmap, first: Engine, adult: Boolean, back: () -> Unit) {
                 key(e) {
                     AndroidView(
                         factory = { c ->
-                            createWeb(c, e, data, cacheUri(c, "search.jpg"), adult) { progress[e] = it }.also { webs[e] = it }
+                            createWeb(c, e, if (e.chat) small.value else data, cacheUri(c, "search.jpg"), adult) { progress[e] = it }.also { webs[e] = it }
                         },
                         update = { it.alpha = if (e == tab) 1f else 0f },
                         modifier = Modifier.fillMaxSize().zIndex(if (e == tab) 1f else 0f))

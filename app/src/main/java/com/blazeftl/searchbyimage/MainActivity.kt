@@ -26,9 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
-import com.canhub.cropper.CropImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,6 +106,8 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
     fun open(uri: Uri) = load { decode(ImageDecoder.createSource(context.contentResolver, uri)) }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::open) }
+    // System file browser limited to images.
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::open) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) {
         if (it) open(cacheUri(context, "camera.jpg"))
     }
@@ -121,58 +121,55 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, search: () -> Unit, setting
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
             if (cropping && image != null) {
-                var view by remember { mutableStateOf<CropImageView?>(null) }
-                Column {
-                    AndroidView({ CropImageView(it).apply { setImageBitmap(image); view = this } },
-                        Modifier.weight(1f).fillMaxWidth())
-                    Row(Modifier.align(Alignment.CenterHorizontally).padding(12.dp), Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton({ cropping = false }) { Text("Cancel") }
-                        Button({ view?.getCroppedImage()?.let(onImage); cropping = false }) { Text("Crop") }
-                    }
+                Cropper(image, { cropping = false }) { cropped, go ->
+                    onImage(cropped)
+                    cropping = false
+                    if (go) search()
                 }
-                return@Box
-            }
-            if (image == null) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Outlined.ImageSearch, null, Modifier.size(72.dp), MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(16.dp))
-                Text("Add an image to search", style = MaterialTheme.typography.titleMedium)
             } else {
-                androidx.compose.foundation.Image(
-                    bitmap = image.asImageBitmap(), contentDescription = null,
-                    modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = 160.dp))
-                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp), Arrangement.spacedBy(8.dp)) {
-                    Tool(Icons.Outlined.Flip, "Flip horizontally") { onImage(image.transform(sx = -1f)) }
-                    Tool(Icons.Outlined.SwapVert, "Flip vertically") { onImage(image.transform(sy = -1f)) }
-                    Tool(Icons.Outlined.RotateRight, "Rotate") { onImage(image.transform(deg = 90f)) }
-                    Tool(Icons.Outlined.Crop, "Crop") { cropping = true }
-                }
-                ExtendedFloatingActionButton(search, Modifier.align(Alignment.BottomStart).padding(16.dp),
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer) {
-                    Icon(Icons.Outlined.Search, null); Spacer(Modifier.width(8.dp)); Text("Search")
-                }
-            }
-            if (loading) ContainedLoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
-            FloatingActionButtonMenu(
-                expanded = expanded,
-                modifier = Modifier.align(Alignment.BottomEnd),
-                button = {
-                    ToggleFloatingActionButton(expanded, { expanded = it }) {
-                        Icon(if (checkedProgress > 0.5f) Icons.Outlined.Close else Icons.Outlined.Add, "Add image",
-                            Modifier.animateIcon({ checkedProgress }))
+                if (image == null) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Outlined.ImageSearch, null, Modifier.size(72.dp), MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(16.dp))
+                    Text("Add an image to search", style = MaterialTheme.typography.titleMedium)
+                } else {
+                    androidx.compose.foundation.Image(
+                        bitmap = image.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = 160.dp))
+                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp), Arrangement.spacedBy(8.dp)) {
+                        Tool(Icons.Outlined.Flip, "Flip horizontally") { onImage(image.transform(sx = -1f)) }
+                        Tool(Icons.Outlined.SwapVert, "Flip vertically") { onImage(image.transform(sy = -1f)) }
+                        Tool(Icons.Outlined.RotateRight, "Rotate") { onImage(image.transform(deg = 90f)) }
+                        Tool(Icons.Outlined.Crop, "Crop") { cropping = true }
+                    }
+                    ExtendedFloatingActionButton(search, Modifier.align(Alignment.BottomStart).padding(16.dp),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer) {
+                        Icon(Icons.Outlined.Search, null); Spacer(Modifier.width(8.dp)); Text("Search")
                     }
                 }
-            ) {
-                @Composable
-                fun item(icon: ImageVector, label: String, action: () -> Unit) = FloatingActionButtonMenuItem(
-                    onClick = { expanded = false; action() }, icon = { Icon(icon, null) }, text = { Text(label) })
-                item(Icons.Outlined.PhotoCamera, "Camera") { camera.launch(cacheUri(context, "camera.jpg")) }
-                item(Icons.Outlined.Image, "Gallery") {
-                    gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                item(Icons.Outlined.Link, "Image link") { askUrl = true }
-                item(Icons.Outlined.AutoFixHigh, "Auto enhance") {
-                    if (image != null) onImage(image.enhance())
-                    else scope.launch { snack.showSnackbar("Add an image first") }
+                if (loading) ContainedLoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
+                FloatingActionButtonMenu(
+                    expanded = expanded,
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    button = {
+                        ToggleFloatingActionButton(expanded, { expanded = it }) {
+                            Icon(if (checkedProgress > 0.5f) Icons.Outlined.Close else Icons.Outlined.Add, "Add image",
+                                Modifier.animateIcon({ checkedProgress }))
+                        }
+                    }
+                ) {
+                    @Composable
+                    fun item(icon: ImageVector, label: String, action: () -> Unit) = FloatingActionButtonMenuItem(
+                        onClick = { expanded = false; action() }, icon = { Icon(icon, null) }, text = { Text(label) })
+                    item(Icons.Outlined.PhotoCamera, "Camera") { camera.launch(cacheUri(context, "camera.jpg")) }
+                    item(Icons.Outlined.Image, "Gallery") {
+                        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    item(Icons.Outlined.FolderOpen, "Choose photo") { files.launch(arrayOf("image/*")) }
+                    item(Icons.Outlined.Link, "Image link") { askUrl = true }
+                    item(Icons.Outlined.AutoFixHigh, "Auto enhance") {
+                        if (image != null) onImage(image.enhance())
+                        else scope.launch { snack.showSnackbar("Add an image first") }
+                    }
                 }
             }
         }
