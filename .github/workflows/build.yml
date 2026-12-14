@@ -1,21 +1,99 @@
 name: Build APK
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Make a release
+        type: boolean
+        default: false
+      bump:
+        description: Bump version
+        type: boolean
+        default: false
+      shrink:
+        description: Reduce APK size (R8, resource/image optimization, compression)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+
+      - name: Version
+        env:
+          BUMP: ${{ inputs.bump }}
+          RELEASE: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(tr -d '[:space:]' < version.txt)
+          if [ "$BUMP" = "true" ]; then
+            IFS=. read -r major minor patch <<< "$VERSION"
+            n=$((major * 100 + minor * 10 + patch + 1))
+            VERSION="$((n / 100)).$((n / 10 % 10)).$((n % 10))"
+            echo "$VERSION" > version.txt
+          fi
+          if [ "$RELEASE" = "true" ] && gh release view "V$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release V$VERSION already exists. Tick 'Bump version'."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
+
       - uses: gradle/actions/setup-gradle@v5
         with: { gradle-version: 9.6.0 }
+
       - name: Build
-        env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/ks.jks"; export KS_FILE="$RUNNER_TEMP/ks.jks"; fi
-          gradle :app:assembleRelease
-      - uses: actions/upload-artifact@v5
-        with: { name: SearchByImage, path: app/build/outputs/apk/release/*.apk }
+          gradle :app:assembleRelease -Pshrink=${{ github.event_name != 'workflow_dispatch' || inputs.shrink }}
+          mv app/build/outputs/apk/release/*.apk "SearchByImage-V$VERSION.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: SearchByImage-V${{ env.VERSION }}.apk
+          archive: false
+
+      - name: Commit version
+        if: inputs.bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Bump version to V$VERSION" version.txt
+          git push
+
+      - name: Release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev=$(git tag -l 'V*' --merged HEAD --sort=-v:refname | grep -vxF "V$VERSION" | head -n1 || true)
+          {
+            echo "## Changelog"
+            git log --no-merges -n 100 --invert-grep --grep='^Bump version to' \
+              --format='%h%x09%s' ${prev:+"$prev..HEAD"} |
+            while IFS=$'\t' read -r hash subject; do
+              if [ "$subject" = "Add files via upload" ]; then
+                files=$(git show --name-only --format= "$hash" | sed 's|.*/||' | paste -sd, - | sed 's/,/, /g')
+                subject="Updated $files"
+              fi
+              echo "- $subject ($hash)"
+            done
+            if [ -n "$prev" ]; then
+              printf '\n**Full changelog:** %s/%s/compare/%s...V%s\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$prev" "$VERSION"
+            fi
+          } > notes.md
+          gh release create "V$VERSION" "SearchByImage-V$VERSION.apk" \
+            --title "V$VERSION" --notes-file notes.md --target "$(git rev-parse HEAD)"

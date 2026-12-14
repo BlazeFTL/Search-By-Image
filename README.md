@@ -36,27 +36,25 @@
 
 ## Install
 
-1. Open [Actions](https://github.com/BlazeFTL/Search-By-Image/actions/workflows/build.yml) while signed in to GitHub.
-2. Open the latest successful run and download the **SearchByImage** artifact.
-3. Unzip it and install the APK.
+Download the APK from [Releases](https://github.com/BlazeFTL/Search-By-Image/releases/latest) and install it.
 
 ## Build
 
-Requires JDK 21, Android SDK and Gradle 9.6.0.
+Open [Actions → Build APK](https://github.com/BlazeFTL/Search-By-Image/actions/workflows/build.yml), tap **Run workflow** and choose:
+
+| Option | Effect |
+| --- | --- |
+| Make a release | Publishes the APK with an automatic changelog |
+| Bump version | V1.0.0 → V1.0.1 … V1.0.9 → V1.1.0 |
+| Reduce APK size | R8, resource/image optimization, compression |
+
+Every push also builds an APK. All builds are signed with the key in `app/release.p12`.
+
+To build locally (JDK 21, Android SDK, Gradle 9.6.0):
 
 ```sh
 gradle :app:assembleRelease
 ```
-
-Every push builds an APK with GitHub Actions. To sign with your own key, add these repository secrets:
-
-| Secret | Value |
-| --- | --- |
-| `KEYSTORE_BASE64` | Keystore file, Base64 encoded |
-| `KEYSTORE_PASSWORD` | Keystore and key password |
-| `KEY_ALIAS` | Key alias |
-
-Without them, the APK is signed with a debug key.
 
 ## Privacy
 

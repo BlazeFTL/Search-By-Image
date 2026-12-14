@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val appVersion = rootProject.file("version.txt").readText().trim()
+val shrink = providers.gradleProperty("shrink").orNull != "false"
+
 android {
     namespace = "com.blazeftl.searchbyimage"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -9,24 +12,38 @@ android {
         applicationId = "com.blazeftl.searchbyimage"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersion.replace(".", "").toInt()
+        versionName = appVersion
     }
-    val ks = System.getenv("KS_FILE")
+    // Committed on purpose: every build uses the same signature without repository secrets.
     signingConfigs {
-        if (ks != null) create("ci") {
-            storeFile = file(ks)
-            storePassword = System.getenv("KS_PASS")
-            keyAlias = System.getenv("KS_ALIAS")
-            keyPassword = System.getenv("KS_PASS")
+        create("shared") {
+            storeFile = file("release.p12")
+            storeType = "pkcs12"
+            storePassword = "searchbyimage"
+            keyAlias = "searchbyimage"
+            keyPassword = "searchbyimage"
         }
     }
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = shrink
+            isShrinkResources = shrink
+            isCrunchPngs = shrink
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName(if (ks != null) "ci" else "debug")
+            signingConfig = signingConfigs.getByName("shared")
+        }
+    }
+    if (shrink) {
+        androidResources { localeFilters += "en" }
+        dependenciesInfo {
+            includeInApk = false
+            includeInBundle = false
+        }
+        packaging {
+            dex { useLegacyPackaging = true }
+            jniLibs { useLegacyPackaging = true }
+            resources { excludes += listOf("META-INF/*.version", "kotlin/**", "DebugProbesKt.bin") }
         }
     }
     buildFeatures { compose = true }
