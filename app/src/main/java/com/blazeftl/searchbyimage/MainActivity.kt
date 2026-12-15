@@ -81,26 +81,27 @@ class ImageFile : ActivityResultContracts.GetContent() {
 fun App(config: Config, shared: Uri?) {
     var screen by remember { mutableStateOf("home") }
     var image by remember { mutableStateOf<Bitmap?>(null) }
+    var original by remember { mutableStateOf<Bitmap?>(null) }
     var guide by rememberSaveable { mutableStateOf(shared == null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Image shared from another app.
     LaunchedEffect(shared) {
         val uri = shared ?: return@LaunchedEffect
         runCatching { withContext(Dispatchers.IO) { decode(ImageDecoder.createSource(context.contentResolver, uri)) } }
-            .onSuccess { image = it }
+            .onSuccess { image = it; original = it }
             .onFailure { Toast.makeText(context, "Could not load image", Toast.LENGTH_SHORT).show() }
     }
     BackHandler(screen != "home") { screen = "home" }
     // Home stays composed state-wise because image is hoisted here.
     when (screen) {
-        "home" -> Home(image, { image = it }, config, guide, { guide = false }, { screen = "results" }, { screen = "settings" })
+        "home" -> Home(image, original, { image = it }, { image = it; original = it }, config, guide, { guide = false }, { screen = "results" }, { screen = "settings" })
         "results" -> Results(image!!, config) { screen = "home" }
         else -> Settings(config) { screen = "home" }
     }
 }
 
 @Composable
-fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, guide: Boolean, dismissGuide: () -> Unit, search: () -> Unit, settings: () -> Unit) {
+fun Home(image: Bitmap?, original: Bitmap?, onImage: (Bitmap?) -> Unit, onNew: (Bitmap) -> Unit, config: Config, guide: Boolean, dismissGuide: () -> Unit, search: () -> Unit, settings: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
@@ -112,7 +113,7 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, guide: Bool
     fun load(block: () -> Bitmap) = scope.launch {
         loading = true
         runCatching { withContext(Dispatchers.IO) { block() } }
-            .onSuccess { onImage(it); cropping = false }
+            .onSuccess { onNew(it); cropping = false }
             .onFailure { snack.showSnackbar("Could not load image") }
         loading = false
     }
@@ -167,6 +168,7 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, guide: Bool
                         Tool(Icons.Outlined.RotateRight, "Rotate") { onImage(image.transform(deg = 90f)) }
                         Tool(Icons.Outlined.Crop, "Crop") { cropping = true }
                         Tool(Icons.Outlined.AutoFixHigh, "Auto enhance") { onImage(image.enhance()) }
+                        Tool(Icons.Outlined.Restore, "Reset to original", image !== original) { onImage(original) }
                     }
                     ExtendedFloatingActionButton(search, Modifier.align(Alignment.BottomStart).padding(16.dp),
                         containerColor = MaterialTheme.colorScheme.secondaryContainer) {
@@ -217,5 +219,5 @@ fun Home(image: Bitmap?, onImage: (Bitmap?) -> Unit, config: Config, guide: Bool
 }
 
 @Composable
-fun Tool(icon: ImageVector, label: String, onClick: () -> Unit) =
-    FilledTonalIconButton(onClick = onClick, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp)) { Icon(icon, label) }
+fun Tool(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) =
+    FilledTonalIconButton(onClick = onClick, enabled = enabled, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp)) { Icon(icon, label) }
