@@ -27,7 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import androidx.webkit.CustomHeader
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -52,9 +51,27 @@ enum class Engine(val label: String, val home: String, val icon: ImageVector) {
     val chat get() = this == DuckAI || this == Brave
 }
 
-// Same requests uBlock Origin blocks in a browser (seen in its logger); they stall Lenso.
-// lenso.ai/xxxx/ is a randomly named first-party tracker script.
-private val BLOCKED = Regex("""//(www\.)?(googletagmanager\.com|google-analytics\.com|bzrcdn\.openai\.com)/|/particles(\.min)?\.js|^https://lenso\.ai/[a-z0-9]{4}/$""")
+// Requests and elements uBlock Origin blocks in a browser (from its logger). Sub-resources only.
+private val BLOCKED = Regex(
+    """//([a-z0-9-]+\.)*(googletagmanager\.com|google-analytics\.com|bzrcdn\.openai\.com|bat\.bing\.com|clarity\.ms|browser\.events\.data\.microsoft\.com|improving\.duckduckgo\.com|mc\.yandex\.(ru|com)|csp\.yandex\.net|p\.typekit\.net)/|//([a-z0-9-]+\.)*yandex\.(com|ru)/(clck/|ads/system/context\.js)|[?&]sentry_version=|/particles(\.min)?\.js|^https://lenso\.ai/[a-z0-9]{4}/$""",
+    RegexOption.IGNORE_CASE)
+
+private const val ANALYTICS_STUB = "(()=>{const w=window,n=()=>{};w.ga=w.ga||n;w.gtag=w.gtag||n;const d=w.dataLayer=w.dataLayer||[];d.push=o=>{if(o&&typeof o.eventCallback==='function'){setTimeout(o.eventCallback,1);o.eventCallback=n}}})()"
+
+private fun blocked(url: String): WebResourceResponse {
+    val (type, body) = when {
+        "googletagmanager.com" in url || "google-analytics.com" in url -> "text/javascript" to ANALYTICS_STUB
+        "p.typekit.net" in url -> "text/css" to ""
+        else -> "text/javascript" to ""
+    }
+    return WebResourceResponse(type, "utf-8", ByteArrayInputStream(body.toByteArray()))
+}
+
+private const val HIDE = """#usage-metrics-notice,.download-cta,[data-test="cookie-banner"],#wcp-consent-banner,img[width="728"][height="90"],a.HeaderNav-Tab[href$="&promo=force_neuro"],button.btn[data-openuri*="/4/"],[href^="https://wap4dollar.com/ad/nonadult/serve.php"],.nav-item[href^="https://candyai.gg/"],.kln>a[href^="https://www.polybuzz.ai/"],.gliaplayer-container,.advboxemb,#zdn-adblock-overlay,#TapatalkFooterDesktopAds{display:none!important}"""
+
+private val PAGE_JS = """(()=>{const c=${JSONObject.quote(HIDE)};
+try{const s=new CSSStyleSheet();s.replaceSync(c);document.adoptedStyleSheets=[...document.adoptedStyleSheets,s]}catch(x){const s=document.createElement('style');s.textContent=c;(document.head||document.documentElement).appendChild(s)}
+if(!window.chrome)window.chrome={app:{isInstalled:false},loadTimes:function(){return{}},csi:function(){return{}}}})();"""
 
 const val DEFAULT_PROMPT = "Describe this image and suggest its source."
 
@@ -117,7 +134,6 @@ i.files=x.files;i.dispatchEvent(new Event('change',{bubbles:true}));clearInterva
 private val logs = mutableMapOf<Engine, StringBuffer>()
 
 private val CHROME = Regex("""Chrome/(\d+)""")
-private var headerSet = false
 
 private fun probe(ua: String, log: (String) -> Unit) = Thread {
     val t = SystemClock.elapsedRealtime()
@@ -135,41 +151,36 @@ private fun probe(ua: String, log: (String) -> Unit) = Thread {
     }.onFailure { log("sbi probe fail $it ${SystemClock.elapsedRealtime() - t}ms") }
 }.start()
 
-private fun disguise(w: WebView, log: (String) -> Unit) {
+private fun disguise(w: WebView, desktop: Boolean, log: (String) -> Unit) {
     val s = w.settings
     val major = CHROME.find(s.userAgentString)?.groupValues?.get(1) ?: "140"
-    s.userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
+    s.userAgentString = if (desktop) "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+    else "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
     val full = WebViewCompat.getCurrentWebViewPackage(w.context)?.versionName ?: "$major.0.0.0"
     fun brand(n: String, v: String, f: String) =
         UserAgentMetadata.BrandVersion.Builder().setBrand(n).setMajorVersion(v).setFullVersion(f).build()
     runCatching {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
-            WebSettingsCompat.setUserAgentMetadata(s, UserAgentMetadata.Builder().setBrandVersionList(listOf(
-                brand("Chromium", major, full), brand("Not.A/Brand", "24", "24.0.0.0"), brand("Google Chrome", major, full))).build())
+            val m = UserAgentMetadata.Builder().setBrandVersionList(listOf(
+                brand("Chromium", major, full), brand("Not.A/Brand", "24", "24.0.0.0"), brand("Google Chrome", major, full)))
+            if (desktop) m.setPlatform("Windows").setPlatformVersion("10.0.0").setMobile(false)
+            WebSettingsCompat.setUserAgentMetadata(s, m.build())
             log("sbi ch ok")
         } else log("sbi ch unsupported")
     }.onFailure { log("sbi ch fail $it") }
     runCatching {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) {
-            if (!headerSet) {
-                WebViewCompat.getProfile(w).addCustomHeader(
-                    CustomHeader("X-Requested-With", "", setOf("https://lenso.ai", "https://*.lenso.ai")))
-                headerSet = true
-            }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, emptySet())
             log("sbi xrw ok")
         } else log("sbi xrw unsupported")
     }.onFailure { log("sbi xrw fail $it") }
     runCatching {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(w,
-                "if(!window.chrome)window.chrome={app:{isInstalled:false},loadTimes:function(){return{}},csi:function(){return{}}};",
-                setOf("https://lenso.ai", "https://*.lenso.ai"))
+            WebViewCompat.addDocumentStartJavaScript(w, PAGE_JS, setOf("*"))
             log("sbi js ok")
         } else log("sbi js unsupported")
     }.onFailure { log("sbi js fail $it") }
     log("sbi ua ${s.userAgentString}")
-    probe(s.userAgentString, log)
 }
 
 
@@ -179,11 +190,9 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         layoutParams = ViewGroup.LayoutParams(-1, -1)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.userAgentString = settings.userAgentString.replace("; wv", "").replace("Version/4.0 ", "")
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        // Brave's mobile /ask page has no image composer.
+        // Brave's mobile /ask page has no image composer, so it gets a desktop identity.
         if (e == Engine.Brave) {
-            settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
         }
@@ -193,15 +202,17 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         fun log(m: String) {
             if (buffer.length < 40_000 || "sbi " in m) buffer.append("+${SystemClock.elapsedRealtime() - start} ${m.take(160)}\n")
         }
-        if (e == Engine.Lenso) disguise(this) { log(it) }
+        disguise(this, e == Engine.Brave) { log(it) }
+        if (e == Engine.Lenso) probe(settings.userAgentString) { log(it) }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
                 r.url.scheme != "http" && r.url.scheme != "https"
 
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                val block = !r.isForMainFrame && BLOCKED.containsMatchIn(r.url.toString())
-                log("${if (block) "BLOCK" else r.method} ${r.url}")
-                return if (block) WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+                val u = r.url.toString()
+                val block = !r.isForMainFrame && BLOCKED.containsMatchIn(u)
+                log("${if (block) "BLOCK" else r.method} $u")
+                return if (block) blocked(u) else null
             }
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) = log("START $url")
