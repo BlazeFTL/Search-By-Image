@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
 import android.util.Base64
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import androidx.activity.compose.BackHandler
@@ -22,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -50,6 +52,19 @@ enum class Engine(val label: String, val home: String, val icon: ImageVector) {
 
     val chat get() = this == DuckAI || this == Brave
 }
+
+private val OWN = mapOf(
+    Engine.Lens to Regex("""(^|\.)(google\.[a-z.]{2,6}|gstatic\.com|googleapis\.com)$"""),
+    Engine.Yandex to Regex("""(^|\.)(yandex\.[a-z.]{2,6}|ya\.ru|yastatic\.net)$"""),
+    Engine.Lenso to Regex("""(^|\.)lenso\.ai$"""),
+    Engine.Bing to Regex("""(^|\.)(bing\.com|microsoft\.com|live\.com|microsoftonline\.com)$"""),
+    Engine.TinEye to Regex("""(^|\.)tineye\.com$"""),
+    Engine.DuckAI to Regex("""(^|\.)(duck\.ai|duckduckgo\.com)$"""),
+    Engine.Brave to Regex("""(^|\.)brave\.com$"""))
+
+private val AUTH = Regex("""(^|\.)(accounts\.google\.com|accounts\.youtube\.com|appleid\.apple\.com|login\.live\.com|login\.microsoftonline\.com)$""")
+
+private const val PAUSE_MEDIA = "document.querySelectorAll('video,audio').forEach(m=>m.pause())"
 
 // Requests and elements uBlock Origin blocks in a browser (from its logger). Sub-resources only.
 private val BLOCKED = Regex(
@@ -185,7 +200,7 @@ private fun disguise(w: WebView, desktop: Boolean, log: (String) -> Unit) {
 
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, prompt: String, progress: (Int) -> Unit) =
+private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boolean, prompt: String, progress: (Int) -> Unit, open: (String) -> Unit) =
     WebView(c).apply {
         layoutParams = ViewGroup.LayoutParams(-1, -1)
         settings.javaScriptEnabled = true
@@ -197,6 +212,7 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
             settings.displayZoomControls = false
         }
         var done = false
+        var gesture = 0L
         val start = SystemClock.elapsedRealtime()
         val buffer = StringBuffer().also { logs[e] = it }
         fun log(m: String) {
@@ -205,8 +221,21 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         disguise(this, e == Engine.Brave) { log(it) }
         if (e == Engine.Lenso) probe(settings.userAgentString) { log(it) }
         webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
-                r.url.scheme != "http" && r.url.scheme != "https"
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val u = r.url
+                if (u.scheme != "http" && u.scheme != "https") return true
+                if (!r.isForMainFrame) return false
+                val now = SystemClock.elapsedRealtime()
+                if (r.hasGesture()) gesture = now
+                val host = u.host.orEmpty()
+                if (host.endsWith("google.com") && u.path == "/url") {
+                    val t = u.getQueryParameter("q") ?: u.getQueryParameter("url")
+                    if (t != null && t.startsWith("http")) { open(t); return true }
+                }
+                if (OWN.getValue(e).containsMatchIn(host) || AUTH.containsMatchIn(host)) return false
+                if (r.hasGesture() || now - gesture < 5000) { open(u.toString()); return true }
+                return false
+            }
 
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString()
@@ -254,6 +283,30 @@ private fun createWeb(c: Context, e: Engine, data: String, file: Uri, adult: Boo
         else loadDataWithBaseURL(e.home, uploadPage(e, data, adult), "text/html", "utf-8", null)
     }
 
+@SuppressLint("SetJavaScriptEnabled")
+private fun createOverlay(c: Context, url: String, bg: Int, progress: (Int) -> Unit) =
+    WebView(c).apply {
+        layoutParams = ViewGroup.LayoutParams(-1, -1)
+        setBackgroundColor(bg)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        disguise(this, false) {}
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
+                r.url.scheme != "http" && r.url.scheme != "https"
+
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                val u = r.url.toString()
+                return if (!r.isForMainFrame && BLOCKED.containsMatchIn(u)) blocked(u) else null
+            }
+        }
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(v: WebView, p: Int) = progress(p)
+        }
+        loadUrl(url)
+    }
+
 @Composable
 fun Results(image: Bitmap, config: Config, back: () -> Unit) {
     val context = LocalContext.current
@@ -293,22 +346,49 @@ fun Results(image: Bitmap, config: Config, back: () -> Unit) {
             previous = e
         }
     }
+    val overlays = remember { mutableStateListOf<String>() }
+    val ovWebs = remember { mutableMapOf<String, WebView>() }
+    val ovProgress = remember { mutableStateMapOf<String, Int>() }
+    var shown by remember { mutableStateOf<String?>(null) }
+    val bg = MaterialTheme.colorScheme.surface.toArgb()
     DisposableEffect(Unit) { onDispose { webs.values.forEach { it.destroy() } } }
-    BackHandler { webs[tab]?.takeIf { it.canGoBack() }?.goBack() ?: back() }
 
-    fun url() = webs[tab]?.url?.takeIf { it.startsWith("http") } ?: tab.home
+    fun openOverlay(u: String) {
+        if (u !in overlays) {
+            if (overlays.size >= 2) ovWebs.remove(overlays.removeAt(0))
+            overlays.add(u)
+        }
+        shown = u
+    }
+
+    fun closeOverlay() {
+        shown?.let { ovWebs[it] }?.run { evaluateJavascript(PAUSE_MEDIA, null); onPause() }
+        shown = null
+    }
+
+    BackHandler {
+        val o = shown?.let { ovWebs[it] }
+        if (o != null) { if (o.canGoBack()) o.goBack() else closeOverlay() }
+        else webs[tab]?.takeIf { it.canGoBack() }?.goBack() ?: back()
+    }
+
+    fun url() = (shown?.let { ovWebs[it] } ?: webs[tab])?.url?.takeIf { it.startsWith("http") } ?: tab.home
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(tab.label, Modifier.combinedClickable(onLongClick = {
+                    Text(shown?.let { Uri.parse(it).host } ?: tab.label, Modifier.combinedClickable(onLongClick = {
                         context.getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText("log", "${tab.label}\n${logs[tab]}"))
                         Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
                     }) {})
                 },
-                navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
+                navigationIcon = {
+                    IconButton({ if (shown != null) closeOverlay() else back() }) {
+                        if (shown != null) Icon(Icons.Outlined.Close, "Close") else Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back")
+                    }
+                },
                 actions = {
                     IconButton({
                         context.getSystemService(ClipboardManager::class.java)
@@ -328,7 +408,7 @@ fun Results(image: Bitmap, config: Config, back: () -> Unit) {
                 selectedTabIndex = tabs.indexOf(tab), modifier = Modifier.navigationBarsPadding(), edgePadding = 8.dp
             ) {
                 tabs.forEach { e ->
-                    Tab(selected = tab == e, onClick = { tab = e; if (e !in loaded) loaded.add(e) },
+                    Tab(selected = tab == e, onClick = { if (shown != null) closeOverlay(); tab = e; if (e !in loaded) loaded.add(e) },
                         text = { Text(e.label, maxLines = 1) }, icon = { Icon(e.icon, null) })
                 }
             }
@@ -340,14 +420,25 @@ fun Results(image: Bitmap, config: Config, back: () -> Unit) {
                 key(e) {
                     AndroidView(
                         factory = { c ->
-                            createWeb(c, e, if (e.chat) small.value else data, cacheUri(c, "search.jpg"), adult, prompt) { progress[e] = it }.also { webs[e] = it }
+                            createWeb(c, e, if (e.chat) small.value else data, cacheUri(c, "search.jpg"), adult, prompt, { progress[e] = it }, { openOverlay(it) }).also { webs[e] = it }
                         },
                         update = { it.alpha = if (e == tab) 1f else 0f },
                         modifier = Modifier.fillMaxSize().zIndex(if (e == tab) 1f else 0f))
                 }
             }
-            val p = progress[tab] ?: 0
-            if (p < 100) LinearWavyProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().zIndex(2f))
+            overlays.forEach { u ->
+                key(u) {
+                    AndroidView(
+                        factory = { c -> createOverlay(c, u, bg) { ovProgress[u] = it }.also { ovWebs[u] = it } },
+                        update = {
+                            if (u == shown) { it.visibility = View.VISIBLE; it.onResume() } else it.visibility = View.GONE
+                        },
+                        onRelease = { it.destroy() },
+                        modifier = Modifier.fillMaxSize().zIndex(if (u == shown) 3f else 0f))
+                }
+            }
+            val p = shown?.let { ovProgress[it] ?: 0 } ?: progress[tab] ?: 0
+            if (p < 100) LinearWavyProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().zIndex(4f))
         }
     }
 }
